@@ -747,3 +747,164 @@ example in one of these areas rather than writing from scratch.
   control-point spline collections separately.
 - **Sketch open-loop diagnostics**: endpoint-counting approach; handle
   `startSketchPoint`/`endSketchPoint` absence for closed curves.
+
+## 18. Dev tools: Fusion360DevTools add-in
+
+Fusion360DevTools (AutodeskFusion360/Fusion360DevTools on GitHub) adds a
+dedicated **Fusion360DevTools** tab to the Design workspace. Install it once
+and keep it available during development.
+
+### ATTRIBUTES panel
+
+- **Attributes – All**: lists every attribute in the active document. Use this
+  to verify that your design attributes were written and to spot orphans.
+- **Attributes – Selected**: lists attributes on the current selection only.
+- **Attributes – Add**: manually adds an attribute, useful for setting up a
+  test case without running the full add-in.
+
+### DATA panel
+
+- **Data Info**: shows hub, project, folder, lineage and version URNs for the
+  active document, plus base64-encoded forms. Saves looking these up when
+  building cloud data operations.
+- **Close All**: closes every open document without saving. Useful for resetting
+  state after a batch test run.
+
+### INFO panel
+
+- **API Object Explorer**: walks the API object model for whatever entity you
+  select, following properties as you click them. Each property is shown with
+  its value; integer properties are decoded to their enum name (e.g.
+  `adsk.fusion.FeatureHealthStates.OKFeatureHealthState`). The explorer catches
+  per-property read errors rather than aborting the whole object — the same
+  pattern to use in any diagnostic code that reflects over Fusion objects.
+- **User Interface Explorer**: shows the full tree of workspace → toolbar tab →
+  panel → control → command-definition IDs. When adding a toolbar button,
+  use this to find the exact `workspace_id`, `tab_id`, `panel_id` and
+  `COMMAND_BESIDE_ID` to pass to the placement APIs — no more guessing IDs.
+  Clicking a node copies ready-to-paste Python variable assignments to the
+  clipboard.
+- **Appearance Explorer**: every appearance and material applied in the
+  document; lets you remove them interactively.
+- **Command Stream**: registers `ui.commandStarting` and
+  `ui.activeSelectionChanged` and streams each command id/name and the current
+  selection entity types to a docked palette. Use this to discover the real
+  command ID of any built-in Fusion command (run the command, read the stream),
+  and to verify that your own command fires its lifecycle events in the right
+  order. Duplicate consecutive commands are suppressed by default.
+
+### TEST panel
+
+- **Performance Capture / Stop / Show**: wraps `cProfile` around a session.
+  Start capture, exercise the add-in, stop, and inspect the results palette.
+  Profile before optimising — `executePreview` rebuild cost is often in an
+  unexpected place.
+- **Record Test / Run Test / Stop Recording**: records a command's input values
+  and the design's physical properties (volume, mass, centre of mass) at
+  execute time, then can replay those inputs and compare the resulting geometry.
+  This is explicitly marked experimental and does not support all input types,
+  but the record/compare pattern — snapshot `.f3d` + JSON inputs before,
+  replay, compare `rootComponent.getPhysicalProperties` after — is worth
+  copying even if the full framework is too fragile to use as-is.
+
+### How Command Stream is implemented (useful pattern)
+
+The command stream command creates a palette lazily on first execute, then
+registers `ui.commandStarting` and `ui.activeSelectionChanged` as
+**application-level** handlers (not command-level). It stores those handlers
+separately from the command's own `local_handlers` list and removes them
+explicitly when the palette is closed — the same lifecycle discipline required
+for any long-lived palette that hooks application events.
+
+## 19. Publishing to the Autodesk App Store
+
+From the Bommer AU 2017 presentation (Jesse Rosalia) and the current APS
+Marketplace publisher guidelines.
+
+### Preparing for deployment
+
+- **Ship all dependencies inside the add-in folder.** Assume nothing is
+  installed on the user's machine beyond the standard Python built-ins that
+  ship with the Python version Fusion bundles. Even common packages like
+  `requests` must be vendored. Use `pip install -t ./lib -r requirements.txt`
+  and import relatively: `from .lib import requests`.
+- **Do not write into the add-in folder at runtime.** Use the OS application
+  data directory for persistent state, settings and logs:
+  - Mac: `~/Library/Application Support/<AppName>/`
+  - Windows: `%LOCALAPPDATA%\<AppName>\`
+  - The `appdirs` Python library (`appdirs.user_data_dir(appname, author)`)
+    resolves the correct path on both platforms.
+- **Always specify file encoding explicitly.** The default encoding on Windows
+  varies by locale and may not support non-ASCII characters. Always pass
+  `encoding='utf-8'` (and `newline='\n'` for CSV) to `open()`.
+- **Bundle version consistently.** Use semantic versioning (e.g. `1.2.0`) and
+  keep it in the manifest `version` field. The App Store reviewers use this for
+  update management; plan release schedules and coordinate with the review team
+  (they are global — give advance notice for time-sensitive launches).
+- **Third-party library gotcha**: Python's `mimetypes` module scans for a
+  `mime.types` file on the host machine; on some user installs the scan fails
+  and the add-in can't start. Ship your own `mime.types` if you use `mimetypes`.
+
+### Background thread rules
+
+- Interact with the Fusion UI only through registered custom events —
+  never from the worker thread directly.
+- Do not call `thread.join()` synchronously in `stop(context)`. A thread
+  blocked on the Python GIL will deadlock Fusion's shutdown. Set a flag
+  (`worker.running = False`) and let the thread exit on its next iteration;
+  use a short-timeout join with a fallback rather than an indefinite one.
+
+### User identity and licensing
+
+- `app.currentUser` / `app.userId` gives the Autodesk user identity. Use it
+  to associate telemetry and to seed the Entitlement API check.
+- The **Entitlement API** (`apps.autodesk.com/webservices/checkentitlement?
+  userid=<id>&appid=<id>`) lets you verify whether the current user has
+  purchased or is in trial for your app. The App Store requires this integration
+  when you offer a trial or paid tier — submit without it and they will reject
+  the trial. The app ID appears in the app's App Store URL.
+- Do not collect PII (name, email, address, etc.) without a clear privacy
+  policy. `app.currentUser` gives you an Autodesk user ID, not a name or email;
+  treat it as opaque unless you explicitly request more via OAuth/APS.
+
+### Submission and review process
+
+- The submission form covers both the store-page content and reviewer guidance.
+  Reviewers have seen a lot of add-ins; they can advise on information design
+  and marketing — use that feedback.
+- The bundle submitted is: `.py`/`.pyc` files + `.manifest` + `resources/`
+  folder. The reviewers produce an installer (`.bundle`) for each platform you
+  target. **You must test the installer they produce**, not just your raw
+  source, before it can go live.
+- First submission takes the longest — budget more than the stated two weeks.
+  Updates are fast if you maintain coherent versioning and share your release
+  schedule with the team early.
+- Use the standard App Store installer Autodesk generates unless you have a
+  specific reason not to (e.g. Bommer uses a custom installer for licensing
+  reasons). The standard installer handles the per-user install directory and
+  platform differences.
+
+### Crash analytics and monitoring
+
+- Wrap every event handler in an exception decorator that catches unhandled
+  exceptions, formats `traceback.format_exc()`, and either shows a dialog (in
+  debug mode) or silently reports to a cloud service (in production). Write a
+  timestamped log file alongside the output directory for user-attachable
+  crash reports.
+- Log the Autodesk user ID, platform info (`platform.uname()`), and add-in
+  version alongside every crash report so you can reproduce environment-specific
+  failures.
+- Use `ui.palettes.itemById('TextCommands')` to access the Text Commands
+  palette programmatically; set `.isVisible = True` to surface it for in-session
+  debugging without requiring the user to find it manually.
+
+### IDE setup (PyCharm / VS Code)
+
+- The Fusion API stubs live under the Fusion webdeploy production hash:
+  - Mac: `~/Library/Application Support/Autodesk/webdeploy/production/<hash>/Api/Python/packages/adsk`
+  - Windows: `%LOCALAPPDATA%\Autodesk\webdeploy\production\<hash>\Api\Python\packages\adsk`
+- The hash changes on every Fusion update. Create a symlink from your project
+  to `adsk-lib` → the hash path so you only need to update the symlink, not
+  the IDE project settings, after each update.
+- Match the Python version in your IDE (pyenv, venv) to the Python version
+  bundled with Fusion to avoid false type errors.
