@@ -42,7 +42,17 @@ operations; start there when debugging.
 - **Use a small event-helper.** The Autodesk `fusion360utils.event_utils` pattern
   creates the correct handler subclass, stores a reference, and catches exceptions
   at the handler boundary. Whether copied or reimplemented, it removes a lot of
-  repetitive scaffolding.
+  repetitive scaffolding. The canonical implementation reflects on the event's
+  type annotation to find the right handler subclass at runtime —
+  `sys.modules[event.__module__].__dict__[event.add.__annotations__['handler']]`
+  — so a single `add_handler(event, callback, local_handlers=local_handlers)`
+  call replaces all the subclass boilerplate. Pass `local_handlers` per-command
+  so each command's handlers can be cleared independently; omit it to use the
+  global list cleared by `futil.clear_handlers()` in `stop()`.
+  The companion `general_utils.py` provides `log()` (always `print()`s for IDE
+  visibility, writes errors to `FileLogType`, writes to the Text Commands palette
+  only when `config.DEBUG` is true) and `handle_error(name)` (logs at
+  `ErrorLogLevel`, optionally shows a message box).
 
 ## 2. Add-in lifecycle and command scaffolding
 
