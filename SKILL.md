@@ -141,6 +141,42 @@ Practical rules:
   at drag end instead of rebuilding continuously.
 - For simple script-style prompts, `ui.selectEntity(prompt, 'Edges,SketchCurves')`
   accepts comma-separated entity filters.
+- **`addValueInput` can throw on a bad initial expression, and that kills the
+  whole `commandCreated` handler.** `ValueInput.createByString` does not evaluate
+  anything, so it never raises; the failure surfaces inside `addValueInput` as
+  `RuntimeError: 2 : InternalValidationError :
+  input->evaluateStringAndUpdateUI(...)`. It happens with stale or
+  not-yet-existing references, e.g. a remembered value
+  `'my_pin_pcd / 2'` while that user parameter does not exist yet. If it escapes,
+  no event handlers get wired and the command opens **empty and dead with no
+  error in Fusion's UI** — it looks exactly like "the add-in does nothing", even
+  though `run()` and the toolbar button are fine.
+- Build dialog inputs defensively: per input, try the remembered expression,
+  then the default, then `ValueInput.createByReal`; log which value failed.
+  Wrap `CreateCommandInputs` in try/except inside `commandCreated`, show the
+  traceback in a text box input, and register the command handlers **after** it
+  so a broken dialog can still be cancelled cleanly.
+- Sanitize settings loaded from document attributes against the parameters that
+  actually exist before feeding them into inputs.
+- Diagnose "add-in does nothing": the toolbar button existing proves `run()`
+  succeeded, so the failure is later. Check
+  `~/Library/Application Support/Autodesk/Autodesk Fusion 360/<userid>/logs/AppLogFile*.log`
+  for `API(<AddInName>):` lines and full tracebacks. `ConsoleLogType` messages
+  (e.g. `DEBUG=True` logging) go only to the Text Commands window and do **not**
+  reach that file — `FileLogType`/`ErrorLogLevel` does.
+- **When Fusion crashes outright, the CER reports name the add-in command that
+  was last running.** `~/Library/Application Support/Autodesk/CER/<hash>/<n>/dmpuserinfo.xml`
+  (`AppCDATA` element) lists the last UI actions in order, e.g.
+  `<Company>_<AddIn>_<Command>; CancelCommand; ConstrainedOrbitCommand;` —
+  a sequence of open/cancel/orbit with no OK is a strong hint that the command
+  was crashing while being created or torn down. CER entries also record the
+  build number, so compare against the Fusion version where the crash happened;
+  if the add-in was crashing in the version current *now*, it would be present in
+  the startup `Running Add-In Name:` list of the newest `AppLogFile*.log`. A
+  local add-in that is not in that list has not been started this session.
+  Local add-ins are started from the AddIns folder (symlinks work); the
+  `Fusion360_*_addins_to_load.xml` / `*_cached_addins.xml` files list only
+  built-in and app-store add-ins, so their absence there proves nothing.
 
 ### HTML palettes and browser inputs
 
@@ -282,7 +318,13 @@ For previews that do not need real temporary timeline features:
   migrate references first.
 - Validate expressions loaded from persisted settings with
   `unitsManager.evaluateExpression`; delete invalid expressions rather than
-  reusing them blindly.
+  reusing them blindly. Renaming or removing a parameter is the usual cause
+  (seen in a furniture add-in: nested settings kept `"thickness + 2"`-style
+  expressions after a rename, so `load_settings` now walks the settings
+  recursively and drops any expression that no longer evaluates, and the dialog
+  falls back to defaults).
+  Note this only catches expressions that reference *parameters*; a stale
+  expression that still parses but is wrong semantically will not be caught.
 - Derive secondary dimensions as parameter expressions instead of independent
   inputs.
 - Pattern counts and other quantities are unitless even when derived from
@@ -677,7 +719,9 @@ For previews that do not need real temporary timeline features:
 ## 15. Persistence and settings
 
 - Design attributes are useful for small JSON settings blobs. Store settings in
-  `design.attributes` and validate expressions when loading.
+  `design.attributes` and validate expressions when loading — a stored expression
+  can reference a parameter that was later renamed or never created, and feeding
+  it straight into `addValueInput` kills the dialog (see section 3).
 - Attributes are also useful for linking generated parameters to source entities,
   e.g. tagging two faces with a run id so an update command can find and
   re-measure them later.
